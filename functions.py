@@ -1,5 +1,9 @@
+import streamlit as st
 import json
 import urllib.request
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
 
 def load_geojson(geojson_path, url):
     """Download once, simplify, and cache so reruns are instant."""
@@ -75,3 +79,163 @@ def state_centroid(geometry):
         key=lambda c: c[2],
     )
     return best[0], best[1]
+
+def is_dark(hex_color):
+    """Perceived luminance, used to pick white or black label text."""
+    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.299 * r + 0.587 * g + 0.114 * b < 140
+
+@st.cache_data
+def build_map(data, geojson_path, url, palette_name, palettes):
+    geojson = load_geojson(geojson_path, url)
+    rows = []
+    for feat in geojson["features"]:
+        lon, lat = state_centroid(feat["geometry"])
+        rows.append({"state": feat["properties"]["sigla"], "lon": lon, "lat": lat})
+    dfmap = pd.DataFrame(rows)
+    dfmap["value"] = dfmap["state"].map(data).fillna(0).astype(int)
+
+    bins = [-1, 0, 1, 3, 6, float("inf")]
+    labels = ["0", "1", "2–3", "4–6", "7 ou mais"]
+    colors = palettes[palette_name]
+    color_map = dict(zip(labels, colors))
+
+    dfmap["classe"] = pd.cut(dfmap["value"], bins=bins, labels=labels).astype(str)
+
+    fig = px.choropleth(
+        dfmap,
+        geojson=geojson,
+        locations="state",
+        featureidkey="properties.sigla",
+        color="classe",
+        color_discrete_map=color_map,
+        category_orders={"classe": labels},
+        hover_name="state",
+        hover_data={"state": False, "classe": False, "value": True},
+        labels={"classe": "Número de projetos", "value": "Número de projetos"},
+    )
+    dark = {lab for lab, col in color_map.items() if is_dark(col)}
+    fig.add_trace(
+        go.Scattergeo(
+            lon=dfmap["lon"],
+            lat=dfmap["lat"],
+            text=dfmap["state"],
+            mode="text",
+            textfont={
+                "size": 11,
+                "color": ["white" if c in dark else "black" for c in dfmap["classe"]],
+            },
+            hoverinfo="skip",
+            showlegend=False,
+        )
+    )
+    fig.update_geos(fitbounds="locations", visible=False, bgcolor="rgba(0,0,0,0)")
+    fig.update_layout(
+        margin={"l": 0, "r": 0, "t": 40, "b": 10},
+        height=475,
+        legend={
+            "title": {"text": "Número de projetos"},
+            "orientation": "h",
+            "x": 0.5,
+            "xanchor": "center",
+            "y": 1.075,
+            "yanchor": "top",
+        },
+    )
+    return fig
+
+def build_map_2(
+    data,
+    geojson_path,
+    url,
+    palette_name,
+    palettes,
+    title,
+    bins,
+    labels,
+    hover_format=":,.0f",
+    separators=",.",
+    height=475,
+):
+    """
+    Choropleth map of Brazilian states, colored by class.
+
+    data         : dict {state_abbr: value}. States missing from it are treated as 0.
+    geojson_path : local path of the GeoJSON file.
+    url          : URL used by load_geojson when the file is not available locally.
+    palette_name : key in the `palettes` dict.
+    palettes     : dict {palette_name: [colors]}.
+    title        : metric name, used in the legend and hover.
+    bins         : class edges, e.g. [-1, 0, 1_000_000, float("inf")].
+                   Must have len(labels) + 1 elements.
+    labels       : one label per class, in the same order as the bins.
+    hover_format : format of the value in the hover (e.g. ":,.0f", ":.1f").
+    separators   : decimal and thousands separators (",." = Brazilian format).
+    """
+    colors = palettes[palette_name]
+
+    if len(bins) != len(labels) + 1:
+        raise ValueError(
+            f"bins must have len(labels) + 1 elements "
+            f"(got {len(bins)} bins and {len(labels)} labels)."
+        )
+    if len(colors) < len(labels):
+        raise ValueError(
+            f"Palette '{palette_name}' has {len(colors)} colors, "
+            f"but {len(labels)} are needed."
+        )
+
+    geojson = load_geojson(geojson_path, url)
+    rows = []
+    for feat in geojson["features"]:
+        lon, lat = state_centroid(feat["geometry"])
+        rows.append({"state": feat["properties"]["sigla"], "lon": lon, "lat": lat})
+    dfmap = pd.DataFrame(rows)
+    dfmap["value"] = dfmap["state"].map(data).fillna(0)
+
+    color_map = dict(zip(labels, colors))
+    dfmap["classe"] = pd.cut(dfmap["value"], bins=bins, labels=labels).astype(str)
+
+    fig = px.choropleth(
+        dfmap,
+        geojson=geojson,
+        locations="state",
+        featureidkey="properties.sigla",
+        color="classe",
+        color_discrete_map=color_map,
+        category_orders={"classe": list(labels)},
+        hover_name="state",
+        hover_data={"state": False, "classe": False, "value": hover_format},
+        labels={"classe": title, "value": title},
+    )
+
+    dark = {lab for lab, col in color_map.items() if is_dark(col)}
+    fig.add_trace(
+        go.Scattergeo(
+            lon=dfmap["lon"],
+            lat=dfmap["lat"],
+            text=dfmap["state"],
+            mode="text",
+            textfont={
+                "size": 11,
+                "color": ["white" if c in dark else "black" for c in dfmap["classe"]],
+            },
+            hoverinfo="skip",
+            showlegend=False,
+        )
+    )
+    fig.update_geos(fitbounds="locations", visible=False, bgcolor="rgba(0,0,0,0)")
+    fig.update_layout(
+        separators=separators,
+        margin={"l": 0, "r": 0, "t": 40, "b": 10},
+        height=height,
+        legend={
+            "title": {"text": title},
+            "orientation": "h",
+            "x": 0.5,
+            "xanchor": "center",
+            "y": 1.075,
+            "yanchor": "top",
+        },
+    )
+    return fig
