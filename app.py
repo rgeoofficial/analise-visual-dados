@@ -1,14 +1,26 @@
 from pathlib import Path
+
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import math
+
 import functions
 
 st.set_page_config(
     page_title="Projeto de Exploração e Análise Visual de Dados",
     page_icon=":material/bar_chart:",
     layout="wide"
+)
+
+st.markdown(
+    """
+    <style>
+    .block-container { padding-bottom: 0px; }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
 with st.bottom:
@@ -38,11 +50,6 @@ palettes = {
     "Tons de cinza":              ["#f0f0f0", "#bdbdbd", "#969696", "#636363", "#252525"],
 }
 
-def is_dark(hex_color):
-    """Perceived luminance, used to pick white or black label text."""
-    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
-    return 0.299 * r + 0.587 * g + 0.114 * b < 140
-
 @st.cache_data
 def load_df(file):
     return pd.read_excel(file)
@@ -52,67 +59,6 @@ df = df.astype({
     "Tf": "category"
 })
 data = df["UF"].value_counts().to_dict()
-
-@st.cache_data
-def build_map(data, palette_name):
-    """Build the whole map figure once; toggling widgets won't rebuild it."""
-    geojson = functions.load_geojson(geojson_path, url)
-
-    rows = []
-    for feat in geojson["features"]:
-        lon, lat = functions.state_centroid(feat["geometry"])
-        rows.append({"state": feat["properties"]["sigla"], "lon": lon, "lat": lat})
-    dfmap = pd.DataFrame(rows)
-    dfmap["value"] = dfmap["state"].map(data).fillna(0).astype(int)
-
-    bins = [-1, 0, 1, 3, 6, float("inf")]
-    labels = ["0", "1", "2–3", "4–6", "7 ou mais"]
-    colors = palettes[palette_name]
-    color_map = dict(zip(labels, colors))
-
-    dfmap["classe"] = pd.cut(dfmap["value"], bins=bins, labels=labels).astype(str)
-
-    fig = px.choropleth(
-        dfmap,
-        geojson=geojson,
-        locations="state",
-        featureidkey="properties.sigla",
-        color="classe",
-        color_discrete_map=color_map,
-        category_orders={"classe": labels},
-        hover_name="state",
-        hover_data={"state": False, "classe": False, "value": True},
-        labels={"classe": "Número de projetos", "value": "Número de projetos"},
-    )
-    dark = {lab for lab, col in color_map.items() if is_dark(col)}
-    fig.add_trace(
-        go.Scattergeo(
-            lon=dfmap["lon"],
-            lat=dfmap["lat"],
-            text=dfmap["state"],
-            mode="text",
-            textfont={
-                "size": 11,
-                "color": ["white" if c in dark else "black" for c in dfmap["classe"]],
-            },
-            hoverinfo="skip",
-            showlegend=False,
-        )
-    )
-    fig.update_geos(fitbounds="locations", visible=False, bgcolor="rgba(0,0,0,0)")
-    fig.update_layout(
-        margin={"l": 0, "r": 0, "t": 40, "b": 10},
-        height=475,
-        legend={
-            "title": {"text": "Número de projetos"},
-            "orientation": "h",
-            "x": 0.5,
-            "xanchor": "center",
-            "y": 1.075,
-            "yanchor": "top",
-        },
-    )
-    return fig
 
 with st.expander("Dataset", expanded=False):
     st.dataframe(df)
@@ -126,12 +72,6 @@ with st.expander("Dataset", expanded=False):
     col4.metric("Variáveis numéricas", f"{numeric_var:,}", border=True)
 
 ufs_dict = df["UF"].value_counts().to_dict()
-fig2 = px.bar(
-    x = ufs_dict.keys(),
-    y = ufs_dict.values(),
-    labels = {"x": "Unidades Federativas", "y": "Frequência"}
-)
-
 variable_names = {
     "UF": "Unidade Federativa",
     "Np": "Número de pavimentos total",
@@ -145,52 +85,28 @@ variable_names = {
     "Mat60r": "Massa de aço de telas CA-60 do radier",
     "Mab50r": "Massa de aço de barras CA-50 do radier",
     "Mab60r": "Massa de aço de barras CA-60 do radier",
-    "Mac190r": "Massa de aço de cordoalha CP190 RB 12,7 (kg)",
     "Ve": "Volume das estacas",
     "fcke": "Resistência à compressão característica das estacas",
     "Mab50e": "Massa de aço de barras CA-50 da estaca",
-    "Vbc": "Volume dos blocos de coroamento",
-    "fckbc": "$f_{ck}$ dos blocos de coroamento",
-    "Mab50bc": "Massa de aço de barras CA-50 do bloco de coroamento",
-    "Vvi": "Volume de vigas",
-    "fckvi": "$f_{ck}$ das vigas",
-    "Vm": "Volume da mesoestrutura",
-    "fckm": "$f_{ck}$ da mesoestrutura",
-    "Ma50fm": "Massa de aço de barras CA-50 da fundação mais mesoestrutura",
-    "Ma60fm": "Massa de aço de barras CA-60 da fundação mais mesoestrutura"
+    "Mab60e": "Massa de aço de barras CA-60 da estaca",
+    "fck": "Resistência à compressão do concreto",
+    "ECO2_min": "Emissão de CO₂ total mínima (kg)",
+    "ECO2_max": "Emissão de CO₂ total máxima (kg)",
 }
 
-tab1, tab2 = st.tabs(["Visão geral dos dados", "Análise visual"])
+tab1, tab2 = st.tabs(["Visão geral", "Análise visual"])
+fig2 = px.bar(
+    x = ufs_dict.keys(),
+    y = ufs_dict.values(),
+    labels = {"x": "Unidades Federativas", "y": "Frequência"}
+)
 
 with tab1:
-    variavel = st.pills("Variável", tuple(df.columns), default="UF", help="""
-        - UF: Unidade Federativa
-        - Np: Número de pavimentos total
-        - Ned: Número de edificações
-        - At: Área do pavimento térreo
-        - Tf: Tipo de fundação
-        - Ar: Área do radier
-        - er: Espessura do radier
-        - Vr: Volume do radier
-        - fckr: Resistência à compressão característica do radier
-        - Mat60r: Massa de aço de telas CA-60 do radier
-        - Mab50r: Massa de aço de barras CA-50 do radier
-        - Mab60r: Massa de aço de barras CA-60 do radier
-        - Mac190r: Massa de aço de cordoalha CP190 RB 12,7 (kg)
-        - Ve: Volume das estacas
-        - fcke: Resistência à compressão característica das estacas
-        - Mab50e: Massa de aço de barras CA-50 da estaca
-        - Vbc: Volume dos blocos de coroamento
-        - fckbc: $f_{ck}$ dos blocos de coroamento
-        - Mab50bc: Massa de aço de barras CA-50 do bloco de coroamento
-        - Vvi: Volume de vigas
-        - fckvi: $f_{ck}$ das vigas
-        - Vm: Volume da mesoestrutura
-        - fckm: $f_{ck}$ da mesoestrutura
-        - Ma50fm: Massa de aço de barras CA-50 da fundação mais mesoestrutura
-        - Ma60fm: Massa de aço de barras CA-60 da fundação mais mesoestrutura
-        """,
-        )
+    proof_help = "  \n".join(
+        f"**{code}**: {description}"
+        for code, description in variable_names.items()
+    )
+    variavel = st.pills("Variável", tuple(variable_names), default="UF", help=proof_help)
 
     if variavel == "UF":
         palette_name = st.radio(
@@ -200,12 +116,20 @@ with tab1:
             help="Viridis e Cividis foram desenhadas para serem legíveis por pessoas com daltonismo.",
         )
         col1, col2 = st.columns(2)
-        with col1:
-            with st.spinner("Gerando mapa..."):
-                fig = build_map(data, palette_name)
-                st.plotly_chart(fig, width="stretch", height=475, key="1")
+        with col1, st.spinner("Gerando mapa..."):
+            fig = functions.build_map(data, geojson_path, url, palette_name, palettes)
+            st.plotly_chart(fig, width="stretch", height=475, key="1")
         with col2:
             st.plotly_chart(fig2, width="stretch", height=475, key="2")
+    elif variavel == "fck":
+        Tf_Ned = df.groupby("Tf", observed=True)["Ned"].sum().sort_values(ascending=False).to_dict()
+        fck = df["fck"].value_counts()
+        fig_fck = px.bar(
+            x = fck.index,
+            y = fck.values,
+            labels = {"x": variable_names["fck"], "y": "Frequência"}
+        )
+        st.plotly_chart(fig_fck, width="stretch", height=475)
     else:
         nbins = st.slider(label="Bins", min_value=5, max_value=10, value=10, step=1)
         fig = px.histogram(df, x=variavel, nbins=nbins, barmode="overlay", opacity=0.7)
@@ -213,7 +137,7 @@ with tab1:
         st.plotly_chart(fig, width="stretch")
 
 with tab2:
-    tab1, tab2, tab3 = st.tabs(["Localização dos projetos", "Tipo de fundação e número de edificações", "Tipo de fundação e número de pavimentos"])
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(["Localização dos projetos", "Tipo de fundação e número de edificações", "Tipo de fundação e impacto ambiental", "Impacto ambiental por UF", "Impacto ambiental e número de pavimentos"])
     with tab1:
         palette_name = st.radio(
             "Paleta de cores",
@@ -222,10 +146,9 @@ with tab2:
             help="Viridis e Cividis foram desenhadas para serem legíveis por pessoas com daltonismo.", key="5"
         )
         col1, col2 = st.columns(2)
-        with col1:
-            with st.spinner("Gerando mapa..."):
-                fig = build_map(data, palette_name)
-                st.plotly_chart(fig, width="stretch", height=475, key="3")
+        with col1, st.spinner("Gerando mapa..."):
+            fig = functions.build_map(data, geojson_path, url, palette_name, palettes)
+            st.plotly_chart(fig, width="stretch", height=475, key="3")
         with col2:
             st.plotly_chart(fig2, width="stretch", height=475, key="4")
     with tab2:
@@ -237,22 +160,148 @@ with tab2:
         )
         st.plotly_chart(fig3, width="stretch", height=475)
     with tab3:
+        labels = {
+            "Np": "Número de pavimentos",
+            "ECO2_min": "Emissão de CO₂ total mínima (kg)",
+            "ECO2_max": "Emissão de CO₂ total máxima (kg)",
+        }
+        col = st.selectbox("Variável", list(labels), format_func=labels.get)
         fig = px.violin(
-            df, x="Tf", y="Np",
+            df, x="Tf", y=col,
             box=True,
-            points="all",          # draw every observation
-            labels={"Tf": "Tipo de fundação", "Np": "Número de pavimentos"},
+            points="all",
+            labels={"Tf": "Tipo de fundação", col: labels[col]},
         )
         grid_color = fig.layout.template.layout.yaxis.gridcolor
         fig.update_traces(
             spanmode="hard",
-            jitter=0.4,            # horizontal spread of the points (0 to 1)
-            pointpos=0,            # 0 = centered on the violin, -1.5 = left side, 1.5 = right side
-            marker=dict(size=4, opacity=1),
+            jitter=0.4,
+            pointpos=0,
+            marker={"size": 4, "opacity": 1},
         )
         fig.update_yaxes(
             rangemode="nonnegative",
             showgrid=True, gridcolor=grid_color, gridwidth=1,
-            minor=dict(dtick=1, showgrid=True, gridcolor=grid_color, gridwidth=1),
+            minor={
+                "dtick": 1 if col == "Np" else None,  # no minor grid for the CO₂ columns
+                "showgrid": col == "Np",
+                "gridcolor": grid_color, "gridwidth": 1,
+            },
         )
-        st.plotly_chart(fig, width="stretch", height=475)
+        st.plotly_chart(fig, width="stretch", height=475, key="violin_variables")
+    with tab4:
+        palette_name = st.radio( "Paleta de cores", list(palettes), horizontal=True, help="Viridis e Cividis foram desenhadas para serem legíveis por pessoas com daltonismo.", key="rad_1")
+        col1, col2 = st.columns(2)
+        MAP_HEIGHT = 550  # single source of truth; lower it if it's still clipped
+        with col1:
+            labels_2 = {
+                "ECO2_min": "Emissão de CO₂ total mínima (kg)",
+                "ECO2_max": "Emissão de CO₂ total máxima (kg)",
+                "pop": "População",
+            }
+            eco2 = st.selectbox("Variável", list(labels_2), format_func=labels_2.get)
+            if eco2 != "pop":
+                data = df.groupby(["UF"], observed=True)[eco2].sum().sort_values(ascending=False)
+                title = variable_names[eco2]
+                bins = [-1, 0, 1_000_000, 2_000_000, 5_000_000, float("inf")]
+                labels = ["0", "Até 1 mi", "1–2 mi", "2–5 mi", "5 mi ou mais"]
+
+                lo = math.floor(data.min() / 1_000_000)
+                hi = math.ceil(data.max() / 1_000_000)
+                eco2_min, eco2_max = st.slider(
+                        "Faixa de ECO₂ (milhões de kg)", min_value=lo, max_value=hi, value=(lo, hi)
+                    )
+                data = data[(data >= eco2_min * 1_000_000) & (data <= eco2_max * 1_000_000)]
+
+                bar_df = (
+                        data.sort_values(ascending=False)
+                        .rename_axis("UF")
+                        .reset_index(name="valor")
+                    )
+                bar_df["UF"] = bar_df["UF"].astype(str)  # avoids categorical ordering/empty categories
+
+                fig5 = px.bar(
+                        bar_df,
+                        x="UF",
+                        y="valor",
+                        labels={"UF": "Unidades Federativas", "valor": title},
+                    )
+            else:
+                populacao = pd.read_excel(
+                    "populacao-brasil-2022.xlsx",
+                    sheet_name="banco-dados",
+                    names=["UF", "UF_sigla", "pop"],
+                )
+                pop_by_uf = populacao.groupby("UF_sigla", observed=True)["pop"].sum()
+                lo = math.floor(pop_by_uf.min() / 1_000_000)
+                hi = math.ceil(pop_by_uf.max() / 1_000_000)
+                pop_min, pop_max = st.slider(
+                    "Faixa de população (milhões)", min_value=lo, max_value=hi, value=(lo, hi)
+                )
+                data = pop_by_uf[
+                    (pop_by_uf >= pop_min * 1_000_000) & (pop_by_uf <= pop_max * 1_000_000)
+                ]
+                title = "População"
+                bins = [-1, 2_000_000, 4_000_000, 8_000_000, 15_000_000, float("inf")]
+                labels = ["Até 2 mi", "2–4 mi", "4–8 mi", "8–15 mi", "Mais de 15 mi"]
+            with st.spinner("Gerando mapa..."):
+                fig = functions.build_map_2(
+                    data=data,
+                    geojson_path=geojson_path,
+                    url=url,
+                    palette_name=palette_name,
+                    palettes=palettes,
+                    title=title,
+                    bins=bins,
+                    labels=labels,
+                    height=MAP_HEIGHT,
+                )
+                st.plotly_chart(fig, width="stretch", key="map_3")
+        with col2:
+            if eco2 != "pop":
+                st.plotly_chart(fig5, width="stretch", height=475, key="map_5")
+            else:
+                fig5 = px.bar(
+                    x = pop_by_uf[(pop_by_uf <= pop_max * 1000000) & (pop_by_uf >= pop_min * 1000000)].sort_values(ascending=False).index,
+                    y = pop_by_uf[(pop_by_uf <= pop_max * 1000000) & (pop_by_uf >= pop_min * 1000000)].sort_values(ascending=False).values,
+                    labels = {"x": "Unidades Federativas", "y": "População"}
+                )
+                st.plotly_chart(fig5, width="stretch", height=600, key="map_5")
+        with tab5:
+            eco2_radio = st.radio("ECO₂", ("Mínima", "Máxima"), horizontal=True)
+            if eco2_radio == "Mínima":
+                eco2_radio = "ECO2_min"
+            else:
+                eco2_radio = "ECO2_max"
+            ned_radio = st.radio("Normalizar pelo número de edificações", ("Não", "Sim"), horizontal=True)
+            if ned_radio == "Não":
+                y = df[eco2_radio]
+            else:
+                y = df[eco2_radio] / df["Ned"]
+            fig6 = px.scatter(
+                x=df["Np"],
+                y=y,
+                color=df["Tf"],
+                symbol=df["Tf"],
+                size=df["Ned"],
+                size_max=30,
+                color_discrete_map={
+                    "RA": "tomato",
+                    "ES": "lime",
+                    "RE": "cornflowerblue",
+                },
+                symbol_map={
+                    "RA": "circle",
+                    "ES": "square",
+                    "RE": "diamond",
+                },
+                labels={
+                    "x": variable_names["Np"],
+                    "y": variable_names[eco2_radio],
+                    "color": variable_names["Tf"],
+                    "symbol": variable_names["Tf"],
+                },
+            )
+            fig6.update_xaxes(dtick=1)
+            fig6.update_traces(marker_sizemin=3)
+            st.plotly_chart(fig6, width="stretch", height=500, key="map_6")
